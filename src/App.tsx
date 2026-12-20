@@ -2,7 +2,7 @@ import { getEntries } from '@/lib/activityStore';
 import { readSafeSettings } from '@/hooks/useSafeSettings';
 import type { TransactionPayload } from '@/lib/transactions';
 import { Suspense, useState, useCallback, useEffect, useMemo } from 'react';
-import { Menu, Plus, Search, TriangleAlert, Wallet } from 'lucide-react';
+import { Menu, Plus, Search, TriangleAlert } from 'lucide-react';
 import { Sidebar, type View } from '@/components/Sidebar';
 import { BottomNav } from '@/components/BottomNav';
 import { SlideOver } from '@/components/SlideOver';
@@ -36,6 +36,7 @@ import { fetchTransactions, EDIT_VERSION, LIMIT_SYNC_VERSION, MIN_BATCH_VERSION,
 import { useDailyLimit } from '@/hooks/useDailyLimit';
 import { locale, useT, type MessageKey } from '@/i18n';
 import { rich } from '@/i18n/rich';
+import { Logo } from '@/components/Logo';
 import { Onboarding } from '@/components/Onboarding';
 import { BackupReminder } from '@/components/BackupReminder';
 import { RecapPrompt } from '@/components/RecapPrompt';
@@ -472,9 +473,7 @@ function App() {
             <Menu className="h-5 w-5" />
           </button>
           <div className="flex items-center gap-2">
-            <span className="flex h-7 w-7 items-center justify-center rounded-md bg-brand text-white">
-              <Wallet className="h-4 w-4" />
-            </span>
+            <Logo size={28} />
             <span className="font-display text-base font-bold tracking-tight">Secukupnya.fund</span>
           </div>
           <button
@@ -607,7 +606,7 @@ function App() {
             />
           )}
           {view === 'calendar' && <CalendarPage transactions={listedTransactions} onRecord={handleRecordDue} onSkip={handleSkipDue} />}
-          {view === 'plans' && <PlansPage accounts={selectedAccounts} />}
+          {view === 'plans' && <PlansPage accounts={selectedAccounts} transactions={transactions} />}
           {view === 'goals' && <GoalsPage />}
           {view === 'budgets' && <BudgetsPage transactions={listedTransactions} />}
           {view === 'invest' && (

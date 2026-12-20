@@ -106,7 +106,7 @@ export function DailyChart({ transactions }: { transactions: Transaction[] }) {
                 const color = d.total > DAILY_TARGET ? 'bg-ochre' : d.isToday ? 'bg-slate-900' : 'bg-brand-400';
                 return (
                   <div key={d.date} className="flex h-full min-w-0 flex-1 items-end">
-                    <span className={`block w-full rounded-t-md transition-[opacity,transform] duration-150 ${color} ${active !== null && active !== i ? 'opacity-45' : ''} ${active === i ? 'scale-x-110' : ''}`} style={{ height: `${height}%` }} />
+                    <span className={`bar-grow block w-full rounded-t-md transition-[opacity,transform] duration-150 ${color} ${active !== null && active !== i ? 'opacity-45' : ''} ${active === i ? 'scale-x-110' : ''}`} style={{ height: `${height}%`, animationDelay: `${Math.min(i, 31) * 12}ms` }} />
                   </div>
                 );
               })}

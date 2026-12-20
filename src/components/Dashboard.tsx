@@ -6,6 +6,7 @@ import { DailyChart } from '@/components/DailyChart';
 import { CategoryChart } from '@/components/CategoryChart';
 import { LevelChip } from '@/components/LevelChip';
 import type { Engagement } from '@/hooks/useEngagement';
+import { ForecastCard } from '@/components/ForecastCard';
 import { SafeToSpendCard } from '@/components/SafeToSpendCard';
 import { InsightsPanel } from '@/components/InsightsPanel';
 import { InvestGlance } from '@/components/InvestGlance';
@@ -77,8 +78,10 @@ export function Dashboard({
           <SafeToSpendCard transactions={transactions} accounts={accounts.map((a) => a.account)} loading={loading} />
         </div>
 
+        <div className="max-lg:order-5"><ForecastCard transactions={transactions} /></div>
+
         <div className="defer-render max-lg:order-6">
-          <Panel title={t('shell.dashboard.daily')}>
+          <Panel title={t('shell.dashboard.daily')} delay={90}>
             <DailyChart transactions={transactions} />
           </Panel>
         </div>
@@ -86,6 +89,7 @@ export function Dashboard({
         <div className="defer-render grid grid-cols-1 items-start gap-5 max-lg:order-7 2xl:grid-cols-2">
           <Panel
             title={t('ux.cat.period', { month: monthLabel(month) })}
+            delay={160}
             action={
               <div className="flex gap-1 rounded-lg bg-slate-100 p-0.5" role="group" aria-label={t('shell.type.group')}>
                 <TabButton active={chartTab === 'expense'} activeColor="text-brand-600" onClick={() => setChartTab('expense')}>
@@ -102,6 +106,7 @@ export function Dashboard({
 
           <Panel
             title={t('shell.dashboard.recent')}
+            delay={230}
             action={
               <button
                 onClick={onSeeAll}
@@ -146,8 +151,8 @@ function QuickActions({ actions }: { actions: { icon: LucideIcon; label: string;
   const { t } = useT();
   return (
     <ul className="mt-5 grid grid-cols-4 gap-2 lg:hidden" aria-label={t('qa.label')}>
-      {actions.map(({ icon: Icon, label, run, testId }) => (
-        <li key={testId}>
+      {actions.map(({ icon: Icon, label, run, testId }, i) => (
+        <li key={testId} className="rise" style={{ '--d': `${200 + i * 55}ms` } as React.CSSProperties}>
           <button type="button" onClick={run} data-testid={testId} className="group flex w-full flex-col items-center gap-2 rounded-2xl py-1 text-center active:scale-95 transition-transform">
             <span className="grid h-14 w-14 place-items-center rounded-2xl bg-card text-brand-700 shadow-card ring-1 ring-line transition-colors group-hover:bg-brand-100">
               <Icon className="h-6 w-6" aria-hidden="true" />
@@ -160,9 +165,9 @@ function QuickActions({ actions }: { actions: { icon: LucideIcon; label: string;
   );
 }
 
-function Panel({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
+function Panel({ title, action, children, delay = 0 }: { title: string; action?: ReactNode; children: ReactNode; delay?: number }) {
   return (
-    <section className="rounded-2xl border border-line bg-card p-5 shadow-card sm:p-6">
+    <section className="rise rounded-2xl border border-line bg-card p-5 shadow-card sm:p-6" style={{ '--d': `${delay}ms` } as React.CSSProperties}>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <h2 className="text-lg font-semibold tracking-tight text-slate-900">{title}</h2>
         {action}

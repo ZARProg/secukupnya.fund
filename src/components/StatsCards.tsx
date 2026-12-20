@@ -1,5 +1,6 @@
 import { useMemo } from 'react';
 import { ArrowDownLeft, ArrowDownRight, ArrowUpRight, BarChart3, Eye, EyeOff, TriangleAlert } from 'lucide-react';
+import { useCountUp } from '@/hooks/useCountUp';
 import { MoneyText } from '@/components/MoneyText';
 import { useDailyLimit } from '@/hooks/useDailyLimit';
 import { usePrivacy } from '@/hooks/usePrivacy';
@@ -20,6 +21,7 @@ export function StatsCards({ transactions }: StatsProps) {
   const { limit: DAILY_TARGET } = useDailyLimit();
   const { hidden, toggle, money: rupiahLabel } = usePrivacy();
   const stats = useMemo(() => computeStats(transactions), [transactions]);
+  const shownBalance = useCountUp('hero-balance', Math.abs(stats.balance));
   // Pemasukan dan pengeluaran ditampilkan untuk bulan berjalan (sama dengan Laporan), bukan total sejak awal.
   const month = useMemo(() => monthReport(transactions, todayISO().slice(0, 7)), [transactions]);
   const over = stats.todayExpense > DAILY_TARGET;
@@ -43,7 +45,7 @@ export function StatsCards({ transactions }: StatsProps) {
             </button>
           </div>
           <p className="font-display text-[2.6rem] font-bold leading-none tracking-tight tabular-nums sm:text-6xl" data-testid="hero-balance">
-            <MoneyText value={`${stats.balance < 0 && !hidden ? '−' : ''}${rupiahLabel(Math.abs(stats.balance))}`} />
+            <MoneyText value={`${stats.balance < 0 && !hidden ? '−' : ''}${rupiahLabel(shownBalance)}`} />
           </p>
           <p
             className={`mt-4 inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold ${

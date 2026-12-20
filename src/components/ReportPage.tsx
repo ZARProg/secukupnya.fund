@@ -205,20 +205,25 @@ function Trend({
   const max = Math.max(1, ...points.flatMap((p) => [p.income, p.expense]));
   return (
     <div>
-      <div className="flex h-40 items-end gap-2" role="list" aria-label={t('forms.report.trendAria')}>
-        {points.map((p) => {
+      <div className="flex h-40 items-end gap-2" role="group" aria-label={t('forms.report.trendAria')}>
+        {points.map((p, i) => {
           const active = p.month === selected;
           return (
             <button
               key={p.month}
-              role="listitem"
               onClick={() => onSelect(p.month)}
               aria-pressed={active}
               title={t('forms.report.trendItem', { month: monthLabel(p.month), income: rupiahLabel(p.income), expense: rupiahLabel(p.expense) })}
-              className={`group flex h-full flex-1 items-end justify-center gap-1 rounded-xl px-1 transition-colors ${active ? 'bg-rose-50' : 'hover:bg-slate-50'}`}
+              className={`group relative flex h-full flex-1 items-end justify-center gap-1 rounded-xl px-1 transition-colors ${active ? 'bg-brand-100' : 'hover:bg-slate-50'}`}
             >
-              <span className="w-full max-w-[1.25rem] rounded-t-md bg-emerald-500" style={{ height: `${(p.income / max) * 100}%`, minHeight: p.income ? 3 : 0 }} />
-              <span className="w-full max-w-[1.25rem] rounded-t-md bg-brand" style={{ height: `${(p.expense / max) * 100}%`, minHeight: p.expense ? 3 : 0 }} />
+              {active && (
+                <span aria-hidden="true" data-testid="trend-tip" className="pointer-events-none absolute left-1/2 z-10 -translate-x-1/2 whitespace-nowrap rounded-lg bg-night px-2 py-1 text-[11px] font-bold text-white shadow-lg"
+                  style={{ bottom: `calc(${(Math.max(p.income, p.expense) / max) * 100}% + 8px)`, maxWidth: '7rem' }}>
+                  {rupiahLabel(p.expense)}
+                </span>
+              )}
+              <span className="bar-grow w-full max-w-[1.25rem] rounded-t-md bg-brand-400" style={{ height: `${(p.income / max) * 100}%`, minHeight: p.income ? 3 : 0, animationDelay: `${i * 60}ms` }} />
+              <span className={`bar-grow w-full max-w-[1.25rem] rounded-t-md ${active ? 'bg-night' : 'bg-slate-400'}`} style={{ height: `${(p.expense / max) * 100}%`, minHeight: p.expense ? 3 : 0, animationDelay: `${i * 60 + 40}ms` }} />
             </button>
           );
         })}
@@ -231,8 +236,8 @@ function Trend({
         ))}
       </div>
       <div className="mt-3 flex items-center gap-4 text-[11px] text-slate-500">
-        <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-sm bg-emerald-500" />{t('forms.report.legendIncome')}</span>
-        <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-sm bg-brand" />{t('forms.report.legendExpense')}</span>
+        <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-sm bg-brand-400" />{t('forms.report.legendIncome')}</span>
+        <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-sm bg-night" />{t('forms.report.legendExpense')}</span>
       </div>
     </div>
   );

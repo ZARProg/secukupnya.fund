@@ -1,6 +1,7 @@
+import { Logo } from '@/components/Logo';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Copy, Gauge, PiggyBank, LayoutDashboard, Receipt, BarChart3, CalendarClock, CalendarDays, History, Landmark, Wand2, Trophy, Share2, RefreshCw, Wallet, DatabaseZap, Scale, Settings, TrendingUp, type LucideIcon,
+  Copy, Gauge, PiggyBank, LayoutDashboard, Receipt, BarChart3, CalendarClock, CalendarDays, History, Landmark, Wand2, Trophy, Share2, RefreshCw, DatabaseZap, Scale, Settings, TrendingUp, type LucideIcon,
 } from 'lucide-react';
 import { AccountAvatar } from '@/components/AccountAvatar';
 import { LanguageSwitch } from '@/components/LanguageSwitch';
@@ -137,9 +138,7 @@ export function Sidebar({
         }`}
       >
         <div className="flex items-center gap-3 px-6 pb-6 pt-7">
-          <span className="flex h-9 w-9 items-center justify-center rounded-full bg-brand">
-            <Wallet className="h-[17px] w-[17px] text-white" />
-          </span>
+          <Logo size={36} animate />
           <span className="font-display text-[1.3rem] font-semibold leading-none tracking-tight text-slate-900">Secukupnya.fund</span>
         </div>
 

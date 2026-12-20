@@ -25,7 +25,7 @@ export function AchievementsPage({ eng }: { eng: Engagement }) {
         </div>
         <div
           className="mt-3 h-2.5 overflow-hidden rounded-full bg-slate-100"
-          role="progressbar" aria-valuenow={eng.level.percent} aria-valuemin={0} aria-valuemax={100}
+          role="progressbar" aria-valuenow={eng.level.percent} aria-valuemin={0} aria-valuemax={100} aria-label={t('ach.progress.label')}
         >
           <div className="h-full rounded-full bg-brand" style={{ width: `${eng.level.percent}%` }} />
         </div>

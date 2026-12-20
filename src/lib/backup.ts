@@ -39,7 +39,7 @@ export const LEGACY_SYNC_KEYS: readonly string[] = SYNC_KEYS.filter((k) => k !==
 
 /** Tambahan khusus backup: data yang hanya ada di browser ini. */
 const BACKUP_ONLY_KEYS = [
-  `${P}local.v1`, `${P}hide.v1`, `${P}lang.v1`, `${P}engage.v1`, `${P}quick.v1`, `${P}recordtab.v1`, `${P}activity.v1`, `${P}dupignore.v1`, `${P}nwhistory.v1`, `${P}rollover.v1`, `${P}cats.v1`,
+  `${P}local.v1`, `${P}hide.v1`, `${P}lang.v1`, `${P}engage.v1`, `${P}quick.v1`, `${P}recordtab.v1`, `${P}activity.v1`, `${P}dupignore.v1`, `${P}nwhistory.v1`, `${P}rollover.v1`, `${P}cats.v1`, `${P}subdismiss.v1`,
 ] as const;
 
 export const BACKUP_KEYS: readonly string[] = [...SYNC_KEYS, ...BACKUP_ONLY_KEYS];
@@ -143,6 +143,7 @@ export function cleanValue(key: string, raw: string): string | null {
     case 'local.v1': return list(cleanLocal(v));
     case 'activity.v1': return list(cleanEntries(v));
     case 'quick.v1': return json(cleanMemory(v));
+    case 'subdismiss.v1':
     case 'dupignore.v1': return Array.isArray(v) ? list(v.filter((x): x is string => typeof x === 'string').slice(-500)) : null;
     case 'safe.v1':
     case 'engage.v1':

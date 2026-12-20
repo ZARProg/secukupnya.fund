@@ -1,3 +1,5 @@
+import { SubscriptionSuggestions } from '@/components/SubscriptionSuggestions';
+import type { Transaction } from '@/lib/transactions';
 import { useState, type FormEvent, type ReactNode } from 'react';
 import { CalendarClock, PiggyBank, Plus, Trash2, Target } from 'lucide-react';
 import { EXPENSE_CATEGORIES, INCOME_CATEGORIES, TRANSFER_CATEGORY } from '@/lib/categories';
@@ -11,11 +13,13 @@ import { usePrivacy } from '@/hooks/usePrivacy';
 
 interface PlansPageProps {
   accounts: string[];
+  transactions: Transaction[];
 }
 
-export function PlansPage({ accounts }: PlansPageProps) {
+export function PlansPage({ accounts, transactions }: PlansPageProps) {
   return (
     <div className="space-y-5">
+      <SubscriptionSuggestions transactions={transactions} />
       <RecurringSection accounts={accounts} />
     </div>
   );

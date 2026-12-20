@@ -306,3 +306,12 @@ Menu **Perencanaan → Investasi**. Pilih aplikasi (BIBIT, AJAIB, PLUANG), lalu:
 - **Kalender .ics**: tagihan rutin, cicilan, dan tenggat target, masing-masing dengan pengingat sehari sebelumnya.
 - **Kategori kustom** di Pengaturan (maks. 20), ikut cadangan.
 - **Ajakan recap** tanggal 1–5 untuk bulan lalu, dan tombol **Lihat pengenalan** di Pengaturan.
+
+## Logo, gerak, dan fitur baru (Desember 2026)
+
+- **Logo baru**: koin yang terisi sampai batas "cukup" (hitam + lime). Sumber: `public/favicon.svg` dan `src/components/Logo.tsx`; ikon PWA (192, 512, maskable, apple-touch) dibuat dari SVG yang sama.
+- **Gerak** (semua mati otomatis saat "kurangi gerakan" aktif): saldo naik halus (`useCountUp`), batang grafik tumbuh dari dasar, donat kategori berputar masuk, kartu Beranda naik pelan, isi koin logo naik saat dimuat.
+- **Grafik tren 6 bulan**: batang terpilih gelap dengan tooltip nominal pengeluaran.
+- **Saran tagihan rutin** (halaman Tagihan rutin): mendeteksi pengeluaran berulang (>= 3 bulan, nominal dalam 15%, tanggal dekat, masih aktif) dan menawarkan menjadikannya tagihan rutin. Bisa diabaikan; pilihan ikut cadangan.
+- **Proyeksi akhir bulan** (Beranda): sudah keluar + tagihan rutin tersisa + laju harian x sisa hari, dibandingkan dengan total anggaran atau bulan lalu. Muncul setelah hari ke-5.
+- Perbaikan aksesibilitas: grafik tren dan bilah kemajuan level.

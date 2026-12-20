@@ -16,7 +16,7 @@ function Donut({ entries, total, type }: { entries: [string, number][]; total: n
   let off = 0;
   return (
     <div className="mb-5 flex items-center gap-5">
-      <div className="relative h-36 w-36 shrink-0" aria-hidden="true">
+      <div className="donut-in relative h-36 w-36 shrink-0" aria-hidden="true">
         <svg viewBox="0 0 100 100" className="h-full w-full -rotate-90">
           <circle cx="50" cy="50" r={R} fill="none" stroke="currentColor" className="text-slate-100" strokeWidth="14" />
           {parts.map((v, i) => {

@@ -162,3 +162,18 @@
 /* Mode gelap: brand jadi lime, jadi teks di atasnya harus gelap. */
 :root[data-theme='dark'] .bg-brand.text-white { color: rgb(var(--c-night)); }
 :root[data-theme='dark'] .bg-brand.text-white svg { color: inherit; }
+
+/* Logo: isi koin naik sekali saat dimuat. */
+@keyframes logo-fill { from { transform: translateY(14px); } to { transform: translateY(0); } }
+.logo-fill { animation: logo-fill 0.9s cubic-bezier(0.22, 1, 0.36, 1) 0.15s both; }
+@media (prefers-reduced-motion: reduce) { .logo-fill { animation: none; } }
+
+/* Gerak: batang tumbuh dari dasar, kartu naik pelan saat Beranda dimuat. fill-mode `backwards` supaya tidak meninggalkan transform
+   (transform permanen akan menjadi containing block bagi elemen position:fixed di dalamnya). */
+@keyframes bar-grow { from { transform: scaleY(0); } to { transform: scaleY(1); } }
+.bar-grow { transform-origin: bottom; animation: bar-grow 0.55s cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+.rise { animation: rise 0.45s cubic-bezier(0.22, 1, 0.36, 1) backwards; animation-delay: var(--d, 0ms); }
+@keyframes donut-in { from { opacity: 0; transform: rotate(-70deg) scale(0.85); } to { opacity: 1; transform: none; } }
+.donut-in { animation: donut-in 0.7s cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+@media (prefers-reduced-motion: reduce) { .bar-grow, .rise, .donut-in { animation: none; } }
