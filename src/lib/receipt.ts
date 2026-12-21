@@ -358,7 +358,7 @@ export function normalizeLines(text: string): string[] {
   return text
     .replace(/\r/g, '\n')
     .split('\n')
-    .map((l) => fixKeywords(l.replace(/[\t\u00a0]+/g, ' ').replace(/^[“”"'`~|.:;_\s]+(?=[A-Za-z0-9(])/, '').replace(/\s{2,}/g, ' ').trim()))
+    .map((l) => fixKeywords(l.replace(/[\t\u00a0]+/g, ' ').replace(/^[“”"'`~|.:;_\s]+(?=[A-Za-z0-9(])/, '').replace(/(\d{1,3}[.,])\s+(\d{3})(?!\d)/g, '$1$2').replace(/\s{2,}/g, ' ').trim()))
     .filter((l) => l.length > 0);
 }
 
@@ -392,4 +392,23 @@ export function parseReceipt(text: string, opts: ParseOptions): ReceiptParse {
   warnings.push(...t.warnings);
 
   return { merchant: m.found, date: d.found, total: t.found, items, categoryHint: m.category, warnings: Array.from(new Set(warnings)), lines };
+}
+
+
+/** Skor kualitas hasil baca: dipakai untuk memilih di antara beberapa percobaan OCR pada foto yang sama. */
+export function parseScore(p: ReceiptParse, ocrConfidence = 0): number {
+  let sc = 0;
+  if (p.total.value) sc += p.total.confidence === 'high' ? 4 : p.total.confidence === 'medium' ? 2 : 0.8;
+  if (p.date.value) sc += p.date.confidence === 'high' ? 1.2 : 0.7;
+  if (p.merchant.value) sc += 0.5;
+  if (p.items.length) {
+    sc += Math.min(1.5, p.items.length * 0.3);
+    if (p.total.value) {
+      const sum = p.items.reduce((a, i) => a + i.amount, 0);
+      if (sum === p.total.value) sc += 2;
+      else if (sum > 0 && Math.abs(sum - p.total.value) / p.total.value < 0.15) sc += 0.8;
+    }
+  }
+  if (p.warnings.includes('totalMismatch')) sc -= 1;
+  return sc + ocrConfidence / 100;
 }

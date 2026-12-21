@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Camera, ImagePlus, Loader2, TriangleAlert } from 'lucide-react';
+import { Camera, Check, ImagePlus, Loader2, Plus, TriangleAlert } from 'lucide-react';
 import { useT, type MessageKey } from '@/i18n';
 import { useRules } from '@/hooks/useRules';
 import { EXPENSE_CATEGORIES } from '@/lib/categories';
 import { todayISO } from '@/lib/date';
 import { formatRupiah, parseRupiah, rupiahLabel } from '@/lib/format';
-import { MAX_RECEIPT_AMOUNT, parseReceipt, type Confidence, type ReceiptParse } from '@/lib/receipt';
+import { MAX_RECEIPT_AMOUNT, parseReceipt, parseScore, type Confidence, type ReceiptParse } from '@/lib/receipt';
+import { splitDescription, splitReceipt } from '@/lib/receiptSplit';
 import { checkImageFile, type OcrError, type OcrErrorCode, type OcrProgress } from '@/lib/receiptOcr';
 import { loadMemory } from '@/lib/quickMemory';
 import { matchRule } from '@/lib/rules';
@@ -17,23 +18,38 @@ interface ReceiptScanProps {
   accounts: string[];
   transactions: Transaction[];
   sheetAvailable: boolean;
+  batchReady?: boolean;
   onSave: (payload: TransactionPayload, destination: Destination) => Promise<void>;
+  onSaveMany?: (payloads: TransactionPayload[], destination: Destination) => Promise<number>;
   onToast: (t: ToastState) => void;
   onSubmitted: () => void | Promise<void>;
   onManageAccounts: () => void;
 }
 
-type Phase =
-  | { kind: 'idle'; error?: OcrErrorCode; detail?: string }
-  | { kind: 'working'; stage: OcrProgress['stage']; progress: number }
-  | { kind: 'review'; parse: ReceiptParse; preview: string; ocrConfidence: number };
-
+type QStatus = 'pending' | 'working' | 'ready' | 'error' | 'saved' | 'skipped';
+interface QItem {
+  id: number;
+  file: File | null;
+  status: QStatus;
+  parse?: ReceiptParse;
+  preview?: string;
+  conf?: number;
+  error?: OcrErrorCode;
+  detail?: string;
+}
+const FINAL: QStatus[] = ['saved', 'skipped'];
+const MAX_BATCH = 10;
 const DESCRIPTION_MAX = 100;
 
-export function ReceiptScan({ accounts, transactions, sheetAvailable, onSave, onToast, onSubmitted, onManageAccounts }: ReceiptScanProps) {
+export function ReceiptScan({ accounts, transactions, sheetAvailable, batchReady = false, onSave, onSaveMany, onToast, onSubmitted, onManageAccounts }: ReceiptScanProps) {
   const { t } = useT();
-  const [phase, setPhase] = useState<Phase>({ kind: 'idle' });
+  const [items, setItems] = useState<QItem[]>([]);
+  const [cur, setCur] = useState<number | null>(null);
+  const [prog, setProg] = useState<{ stage: OcrProgress['stage']; progress: number }>({ stage: 'prepare', progress: 0 });
+  const [idleError, setIdleError] = useState<{ error: OcrErrorCode; detail?: string } | null>(null);
   const run = useRef(0);
+  const seq = useRef(0);
+  const started = useRef(new Set<number>());
   const picker = useRef<HTMLInputElement>(null);
   const camera = useRef<HTMLInputElement>(null);
 
@@ -46,91 +62,227 @@ export function ReceiptScan({ accounts, transactions, sheetAvailable, onSave, on
     };
   }, []);
 
-  const start = useCallback(async (file: File) => {
-    const bad = checkImageFile(file);
-    if (bad) { setPhase({ kind: 'idle', error: bad }); return; }
-    const id = ++run.current;
-    setPhase({ kind: 'working', stage: 'prepare', progress: 0 });
+  const patch = useCallback((id: number, p: Partial<QItem>) => setItems((prev) => prev.map((i) => (i.id === id ? { ...i, ...p } : i))), []);
+
+  const process = useCallback(async (item: QItem) => {
+    const gen = run.current;
+    const file = item.file;
+    if (!file) return;
+    patch(item.id, { status: 'working' });
+    setProg({ stage: 'prepare', progress: 0 });
     try {
       const ocr = await import('@/lib/receiptOcr');
-      const { canvas, preview } = await ocr.prepareImage(file);
-      if (id !== run.current) return;
-      setPhase({ kind: 'working', stage: 'engine', progress: 0 });
-      const res = await ocr.recognizeCanvas(canvas, (p) => { if (id === run.current) setPhase({ kind: 'working', stage: p.stage, progress: p.progress }); });
-      if (id !== run.current) return;
-      canvas.width = canvas.height = 1; // lepaskan memori kanvas besar
-      const parse = parseReceipt(res.text, { today: todayISO(), ocrConfidence: res.confidence });
-      setPhase({ kind: 'review', parse, preview, ocrConfidence: res.confidence });
+      const today = todayISO();
+      const res = await ocr.scanReceiptImage(
+        file,
+        (p) => { if (gen === run.current) setProg({ stage: p.stage, progress: p.progress }); },
+        (text, conf) => parseScore(parseReceipt(text, { today, ocrConfidence: conf }), conf),
+      );
+      if (gen !== run.current) return;
+      const parse = parseReceipt(res.text, { today, ocrConfidence: res.confidence });
+      patch(item.id, { status: 'ready', parse, preview: res.preview, conf: res.confidence, file: null, error: undefined, detail: undefined });
     } catch (e) {
-      if (id !== run.current) return;
+      if (gen !== run.current) return;
       const code = (e as Partial<OcrError>)?.code;
       console.error('Receipt scan failed:', e);
       const detail = e instanceof Error && e.message && e.message !== code ? e.message.slice(0, 160) : undefined;
-      setPhase({ kind: 'idle', error: code === 'engine' || code === 'read' || code === 'decode' ? code : 'read', detail });
+      const error: OcrErrorCode = code === 'engine' || code === 'read' || code === 'decode' ? code : 'read';
+      // Satu foto saja yang gagal: kembali ke layar awal dengan pesan, seperti biasa.
+      let only = false;
+      setItems((prev) => { only = prev.length === 1; return only ? [] : prev.map((i) => (i.id === item.id ? { ...i, status: 'error', error, detail } : i)); });
+      if (only) { setIdleError({ error, detail }); setCur(null); }
     }
-  }, []);
+  }, [patch]);
 
-  function cancel() {
-    run.current++;
-    void import('@/lib/receiptOcr').then((m) => m.stopOcr());
-    setPhase({ kind: 'idle' });
-  }
+  // Antrean: satu foto dibaca pada satu waktu, sementara pengguna memeriksa yang sudah selesai.
+  useEffect(() => {
+    if (items.some((i) => i.status === 'working')) return;
+    const next = items.find((i) => i.status === 'pending' && !started.current.has(i.id));
+    if (!next) return;
+    started.current.add(next.id);
+    void process(next);
+  }, [items, process]);
 
-  function onFile(files: FileList | null) {
-    const f = files?.[0];
-    if (f) void start(f);
+  const addFiles = useCallback((list: File[]) => {
+    if (!list.length) return;
+    let firstBad: OcrErrorCode | null = null;
+    const good: File[] = [];
+    for (const f of list) {
+      const bad = checkImageFile(f);
+      if (bad) firstBad = firstBad ?? bad; else good.push(f);
+    }
+    if (!good.length) { setIdleError(firstBad ? { error: firstBad } : null); return; }
+    setIdleError(null);
+    const room = Math.max(0, MAX_BATCH - items.filter((i) => !FINAL.includes(i.status)).length);
+    const take = good.slice(0, room);
+    if (!take.length) return;
+    const added: QItem[] = take.map((file) => ({ id: ++seq.current, file, status: 'pending' as const }));
+    setItems((prev) => [...prev, ...added]);
+    setCur((c) => c ?? added[0].id);
+  }, [items]);
+
+  function onFiles(files: FileList | null) {
+    addFiles(files ? Array.from(files) : []);
     if (picker.current) picker.current.value = '';
     if (camera.current) camera.current.value = '';
   }
 
-  if (phase.kind === 'review') {
+  const open = items.filter((i) => !FINAL.includes(i.status));
+  const current = items.find((i) => i.id === cur && !FINAL.includes(i.status)) ?? open[0] ?? null;
+  const multi = items.length > 1;
+
+  /** Setelah satu struk selesai (disimpan/dilewati): pindah ke berikutnya, atau tutup bila semua beres. */
+  async function finish(id: number, status: 'saved' | 'skipped') {
+    const after = items.map((i) => (i.id === id ? { ...i, status } : i));
+    setItems(after);
+    const rest = after.filter((i) => !FINAL.includes(i.status));
+    if (rest.length) {
+      const idx = after.findIndex((i) => i.id === id);
+      const nxt = after.slice(idx + 1).find((i) => !FINAL.includes(i.status)) ?? rest[0];
+      setCur(nxt.id);
+      return;
+    }
+    if (after.length > 1) {
+      const saved = after.filter((i) => i.status === 'saved').length;
+      onToast({ kind: 'success', message: t('scan.done.all', { saved, skipped: after.length - saved }) });
+    }
+    await onSubmitted();
+  }
+
+  function cancelCurrent() {
+    if (!current) return;
+    run.current++;
+    void import('@/lib/receiptOcr').then((m) => m.stopOcr());
+    started.current.delete(current.id);
+    if (items.length <= 1) { setItems([]); setCur(null); return; }
+    void finish(current.id, 'skipped');
+  }
+
+  function retry(id: number) {
+    // Foto asli sudah dilepas hanya untuk struk yang berhasil; yang gagal masih menyimpan file-nya.
+    started.current.delete(id);
+    patch(id, { status: 'pending', error: undefined, detail: undefined });
+  }
+
+  const statusLabel = (s: QStatus) => t(`scan.status.${s}` as MessageKey);
+
+  const stepper = multi && (
+    <div className="border-b border-line px-6 py-3" data-testid="scan-queue">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-xs font-bold text-slate-700" data-testid="scan-counter" aria-live="polite">
+          {t('scan.multi.counter', { n: Math.max(1, items.findIndex((i) => i.id === current?.id) + 1), total: items.length })}
+        </p>
+        {open.length < MAX_BATCH && (
+          <button type="button" onClick={() => picker.current?.click()} className="flex min-h-9 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-brand-600 hover:bg-slate-100" data-testid="scan-add">
+            <Plus className="h-3.5 w-3.5" aria-hidden="true" />{t('scan.add')}
+          </button>
+        )}
+      </div>
+      <ol className="mt-2 flex flex-wrap gap-1.5" aria-label={t('scan.multi.list')}>
+        {items.map((i, idx) => {
+          const done = FINAL.includes(i.status);
+          const active = i.id === current?.id;
+          return (
+            <li key={i.id}>
+              <button
+                type="button"
+                disabled={done}
+                onClick={() => setCur(i.id)}
+                aria-current={active ? 'step' : undefined}
+                aria-label={t('scan.multi.chip', { n: idx + 1, status: statusLabel(i.status) })}
+                data-testid={`scan-step-${idx + 1}`}
+                data-status={i.status}
+                className={`flex h-9 min-w-9 items-center justify-center gap-1 rounded-full border px-3 text-xs font-bold tabular-nums transition-colors ${
+                  active ? 'border-brand bg-brand text-white' : done ? 'border-line bg-slate-100 text-slate-500' : i.status === 'error' ? 'border-red-300 bg-red-50 text-red-800' : 'border-line bg-card text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {i.status === 'saved' ? <Check className="h-3.5 w-3.5" aria-hidden="true" /> : i.status === 'working' ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : null}
+                {idx + 1}
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+
+  const inputs = (
+    <>
+      <input ref={picker} type="file" accept="image/*" multiple className="sr-only" tabIndex={-1} aria-label={t('scan.pick')} onChange={(e) => onFiles(e.target.files)} data-testid="scan-file" />
+      <input ref={camera} type="file" accept="image/*" capture="environment" className="sr-only" tabIndex={-1} aria-label={t('scan.camera')} onChange={(e) => onFiles(e.target.files)} />
+    </>
+  );
+
+  if (current && current.status === 'ready' && current.parse) {
     return (
-      <ReviewForm
-        parse={phase.parse}
-        preview={phase.preview}
-        ocrConfidence={phase.ocrConfidence}
-        accounts={accounts}
-        transactions={transactions}
-        sheetAvailable={sheetAvailable}
-        onSave={onSave}
-        onToast={onToast}
-        onSubmitted={onSubmitted}
-        onManageAccounts={onManageAccounts}
-        onRescan={() => setPhase({ kind: 'idle' })}
-      />
+      <div className="flex flex-1 flex-col">
+        {stepper}
+        <ReviewForm
+          key={current.id}
+          parse={current.parse}
+          preview={current.preview ?? ''}
+          ocrConfidence={current.conf ?? 0}
+          accounts={accounts}
+          transactions={transactions}
+          sheetAvailable={sheetAvailable}
+          batchReady={batchReady}
+          multi={multi}
+          remaining={open.length - 1}
+          onSave={onSave}
+          onSaveMany={onSaveMany}
+          onToast={onToast}
+          onSaved={() => finish(current.id, 'saved')}
+          onManageAccounts={onManageAccounts}
+          onRescan={() => (multi ? void finish(current.id, 'skipped') : (setItems([]), setCur(null)))}
+        />
+        {inputs}
+      </div>
     );
   }
 
   return (
     <div className="flex flex-1 flex-col" data-testid="receipt-scan">
+      {stepper}
       <div className="flex-1 space-y-4 px-6 py-5">
-        <p className="text-sm text-slate-600">{t('scan.intro')}</p>
+        {!current && <p className="text-sm text-slate-600">{t('scan.intro')}</p>}
 
-        {phase.kind === 'working' ? (
+        {current && current.status !== 'error' ? (
           <div className="rounded-2xl border border-line bg-slate-50 p-5 text-center" role="status" aria-live="polite" data-testid="scan-working">
             <Loader2 className="mx-auto h-6 w-6 animate-spin text-brand-600" aria-hidden="true" />
             <p className="mt-3 text-sm font-semibold text-slate-800">
-              {phase.stage === 'prepare'
-                ? t('scan.stage.prepare')
-                : phase.stage === 'engine'
-                  ? t('scan.stage.engine', { pct: Math.round(phase.progress * 100) })
-                  : t('scan.stage.read', { pct: Math.round(phase.progress * 100) })}
+              {current.status === 'pending'
+                ? t('scan.wait.queue')
+                : prog.stage === 'prepare'
+                  ? t('scan.stage.prepare')
+                  : prog.stage === 'engine'
+                    ? t('scan.stage.engine', { pct: Math.round(prog.progress * 100) })
+                    : t('scan.stage.read', { pct: Math.round(prog.progress * 100) })}
             </p>
             <div className="mx-auto mt-3 h-1.5 max-w-xs overflow-hidden rounded-full bg-slate-200">
-              <div className="h-full rounded-full bg-brand transition-all" style={{ width: `${Math.round(phase.progress * 100)}%` }} />
+              <div className="h-full rounded-full bg-brand transition-all" style={{ width: `${current.status === 'pending' ? 0 : Math.round(prog.progress * 100)}%` }} />
             </div>
-            <button type="button" onClick={cancel} className="mt-4 min-h-10 rounded-xl px-4 text-sm font-semibold text-slate-600 hover:bg-slate-200" data-testid="scan-cancel">
-              {t('scan.cancel')}
+            <button type="button" onClick={cancelCurrent} className="mt-4 min-h-10 rounded-xl px-4 text-sm font-semibold text-slate-600 hover:bg-slate-200" data-testid="scan-cancel">
+              {multi ? t('scan.skip') : t('scan.cancel')}
             </button>
+          </div>
+        ) : current ? (
+          <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800" data-testid="scan-item-error">
+            <p className="flex items-start gap-2 font-semibold"><TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />{t('scan.fail.title')}</p>
+            <p className="mt-1">{t(`scan.err.${current.error === 'cancelled' || !current.error ? 'read' : current.error}` as MessageKey)}</p>
+            {current.detail && <p className="mt-1 break-words text-xs opacity-80">{t('scan.err.detail', { msg: current.detail })}</p>}
+            <div className="mt-3 flex gap-2">
+              <button type="button" onClick={() => retry(current.id)} className="min-h-10 rounded-xl border border-red-300 bg-card px-4 text-sm font-semibold text-red-800" data-testid="scan-item-retry">{t('scan.fail.retry')}</button>
+              <button type="button" onClick={() => void finish(current.id, 'skipped')} className="min-h-10 rounded-xl px-4 text-sm font-semibold text-red-800 hover:bg-red-100" data-testid="scan-item-skip">{t('scan.skip')}</button>
+            </div>
           </div>
         ) : (
           <>
-            {phase.error && (
+            {idleError && (
               <div role="alert" className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-800" data-testid="scan-error">
                 <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                 <div className="min-w-0">
-                  <p>{t(`scan.err.${phase.error === 'cancelled' ? 'read' : phase.error}` as MessageKey)}</p>
-                  {phase.detail && <p data-testid="scan-error-detail" className="mt-1 break-words text-xs opacity-80">{t('scan.err.detail', { msg: phase.detail })}</p>}
+                  <p>{t(`scan.err.${idleError.error === 'cancelled' ? 'read' : idleError.error}` as MessageKey)}</p>
+                  {idleError.detail && <p data-testid="scan-error-detail" className="mt-1 break-words text-xs opacity-80">{t('scan.err.detail', { msg: idleError.detail })}</p>}
                 </div>
               </div>
             )}
@@ -160,12 +312,12 @@ export function ReceiptScan({ accounts, transactions, sheetAvailable, onSave, on
                 {t('scan.camera')}
               </button>
             </div>
-            <input ref={picker} type="file" accept="image/*" className="sr-only" tabIndex={-1} aria-label={t('scan.pick')} onChange={(e) => onFile(e.target.files)} data-testid="scan-file" />
-            <input ref={camera} type="file" accept="image/*" capture="environment" className="sr-only" tabIndex={-1} aria-label={t('scan.camera')} onChange={(e) => onFile(e.target.files)} />
+            <p className="text-xs text-slate-500">{t('scan.multi.hint')}</p>
             <p className="text-xs text-slate-500">{t('scan.tips')}</p>
             <p className="text-xs text-slate-500">{t('scan.first')}</p>
           </>
         )}
+        {inputs}
       </div>
     </div>
   );
@@ -189,7 +341,7 @@ function Field({ label, check, children, id }: { label: string; check: boolean; 
 }
 
 function ReviewForm({
-  parse, preview, ocrConfidence, accounts, transactions, sheetAvailable, onSave, onToast, onSubmitted, onManageAccounts, onRescan,
+  parse, preview, ocrConfidence, accounts, transactions, sheetAvailable, batchReady, multi, remaining, onSave, onSaveMany, onToast, onSaved, onManageAccounts, onRescan,
 }: {
   parse: ReceiptParse;
   preview: string;
@@ -197,9 +349,13 @@ function ReviewForm({
   accounts: string[];
   transactions: Transaction[];
   sheetAvailable: boolean;
+  batchReady: boolean;
+  multi: boolean;
+  remaining: number;
   onSave: ReceiptScanProps['onSave'];
+  onSaveMany?: ReceiptScanProps['onSaveMany'];
   onToast: ReceiptScanProps['onToast'];
-  onSubmitted: ReceiptScanProps['onSubmitted'];
+  onSaved: () => void | Promise<void>;
   onManageAccounts: () => void;
   onRescan: () => void;
 }) {
@@ -216,6 +372,11 @@ function ReviewForm({
   const [category, setCategory] = useState(EXPENSE_CATEGORIES.includes(suggested) ? suggested : '');
   const [account, setAccount] = useState(accounts.includes(mem.lastAccount) ? mem.lastAccount : accounts.length === 1 ? accounts[0] : '');
   const [withItems, setWithItems] = useState(false);
+  const [split, setSplit] = useState(false);
+  const [itemCats, setItemCats] = useState<string[]>(() =>
+    parse.items.map((i) => { const c = matchRule(rules, i.name, 'expense')?.rule.category ?? ''; return EXPENSE_CATEGORIES.includes(c) ? c : ''; }),
+  );
+  const savedCats = useRef(new Set<string>()); // kelompok yang sudah tersimpan bila penyimpanan beruntun terputus di tengah
   const [destination, setDestination] = useState<Destination>(sheetAvailable ? 'sheet' : 'local');
   const [submitting, setSubmitting] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
@@ -244,6 +405,12 @@ function ReviewForm({
   );
 
   const itemsSum = parse.items.reduce((s, i) => s + i.amount, 0);
+  const canSplit = parse.items.length >= 2;
+  const splitOn = split && canSplit;
+  const plan = useMemo(
+    () => (splitOn && amount > 0 && category ? splitReceipt(parse.items, itemCats, amount, category) : null),
+    [splitOn, amount, category, parse.items, itemCats],
+  );
 
   async function submit() {
     if (submitting) return;
@@ -256,11 +423,51 @@ function ReviewForm({
     if (Object.keys(e).length) return;
 
     const target: Destination = sheetAvailable ? destination : 'local';
+    const targetLabel = t(target === 'sheet' ? 'forms.saved.sheet' : 'forms.saved.local');
+
+    if (splitOn) {
+      const sp = splitReceipt(parse.items, itemCats, amount, category);
+      if (sp.error) { setErrors({ split: t('scan.split.err') }); return; }
+      const todo = sp.groups.filter((g) => !savedCats.current.has(g.category));
+      const payloads: TransactionPayload[] = todo.map((g) => ({
+        date, type: 'expense', category: g.category, account,
+        description: splitDescription(merchant || g.category, g.names, DESCRIPTION_MAX) || g.category, total: g.total,
+      }));
+      setSubmitting(true);
+      let done = sp.groups.length - todo.length;
+      try {
+        if (payloads.length > 1 && onSaveMany && !(target === 'sheet' && !batchReady)) {
+          await onSaveMany(payloads, target);
+          done += payloads.length;
+        } else {
+          for (let k = 0; k < payloads.length; k++) {
+            await onSave(payloads[k], target);
+            savedCats.current.add(todo[k].category);
+            done++;
+          }
+        }
+        onToast({ kind: 'success', message: t('scan.split.saved', { n: sp.groups.length, target: targetLabel }) });
+        await onSaved();
+      } catch (err) {
+        console.error('Receipt split save failed:', err);
+        const message = err instanceof Error ? err.message : '';
+        onToast({
+          kind: 'error',
+          message: done > 0 && done < sp.groups.length
+            ? t('scan.split.partial', { done, n: sp.groups.length, message: message || t('forms.toast.saveFailed') })
+            : message ? t('forms.toast.saveFailedWith', { message }) : t('forms.toast.saveFailed'),
+        });
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     setSubmitting(true);
     try {
       await onSave({ date, type: 'expense', category, account, description: description || category, total: amount }, target);
-      onToast({ kind: 'success', message: t('scan.saved', { target: t(target === 'sheet' ? 'forms.saved.sheet' : 'forms.saved.local') }) });
-      await onSubmitted();
+      onToast({ kind: 'success', message: t('scan.saved', { target: targetLabel }) });
+      await onSaved();
     } catch (err) {
       console.error('Receipt save failed:', err);
       onToast({ kind: 'error', message: err instanceof Error ? t('forms.toast.saveFailedWith', { message: err.message }) : t('forms.toast.saveFailed') });
@@ -348,14 +555,53 @@ function ReviewForm({
             <p className="text-[11px] text-slate-500">{t('scan.items.note')}</p>
             <ul className="mt-2 divide-y divide-slate-100 text-sm" data-testid="scan-items">
               {parse.items.map((i, idx) => (
-                <li key={idx} className="flex items-baseline justify-between gap-3 py-1.5">
-                  <span className="min-w-0 truncate text-slate-700">{i.qty && i.qty > 1 ? `${i.qty}× ` : ''}{i.name}</span>
-                  <span className="shrink-0 tabular-nums text-slate-900">{rupiahLabel(i.amount)}</span>
+                <li key={idx} className="py-1.5">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="min-w-0 truncate text-slate-700">{i.qty && i.qty > 1 ? `${i.qty}× ` : ''}{i.name}</span>
+                    <span className="shrink-0 tabular-nums text-slate-900">{rupiahLabel(i.amount)}</span>
+                  </div>
+                  {splitOn && (
+                    <select
+                      className="form-input mt-1 min-h-10 py-1 text-xs"
+                      value={itemCats[idx] ?? ''}
+                      aria-label={t('scan.split.item', { name: i.name })}
+                      onChange={(e) => setItemCats((prev) => prev.map((c, k) => (k === idx ? e.target.value : c)))}
+                      data-testid={`scan-item-cat-${idx}`}
+                    >
+                      <option value="">{category || t('scan.f.pickCategory')}</option>
+                      {EXPENSE_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                  )}
                 </li>
               ))}
             </ul>
             <p className="mt-1 text-right text-[11px] font-semibold text-slate-500">{t('scan.items.sum', { sum: rupiahLabel(itemsSum) })}</p>
-            <label className="mt-2 flex min-h-10 cursor-pointer items-center gap-2 text-xs text-slate-600">
+            {canSplit && <label className="mt-2 flex min-h-10 cursor-pointer items-center gap-2 text-xs font-semibold text-slate-700">
+              <input type="checkbox" checked={split} onChange={(e) => { setSplit(e.target.checked); setErrors((p) => ({ ...p, split: '' })); }} className="h-4 w-4 accent-brand" data-testid="scan-split" />
+              {t('scan.split.toggle')}
+            </label>}
+            {splitOn && (
+              <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600" data-testid="scan-split-panel">
+                <p>{t('scan.split.note')}</p>
+                {plan && plan.residual !== 0 && (
+                  <p className="mt-1" data-testid="scan-split-residual">
+                    {t('scan.split.residual', { amount: `${plan.residual < 0 ? '−' : ''}${rupiahLabel(Math.abs(plan.residual))}` })}
+                  </p>
+                )}
+                {plan && (
+                  <>
+                    <p className="mt-2 font-semibold text-slate-700">{t('scan.split.preview', { n: plan.groups.length })}</p>
+                    <ul className="mt-1 space-y-0.5" data-testid="scan-split-preview">
+                      {plan.groups.map((g) => (
+                        <li key={g.category} className="flex justify-between gap-3 tabular-nums"><span>{g.category}</span><span className="font-semibold text-slate-900">{rupiahLabel(g.total)}</span></li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+                {errors.split && <p role="alert" className="mt-2 font-semibold text-red-600">{errors.split}</p>}
+              </div>
+            )}
+            <label className={`mt-1 flex min-h-10 cursor-pointer items-center gap-2 text-xs text-slate-600 ${splitOn ? 'hidden' : ''}`}>
               <input type="checkbox" checked={withItems} onChange={(e) => setWithItems(e.target.checked)} className="h-4 w-4 accent-brand" data-testid="scan-with-items" />
               {t('scan.items.include')}
             </label>
@@ -389,7 +635,7 @@ function ReviewForm({
 
       <div className="sticky bottom-0 flex gap-2 border-t border-slate-100 bg-card/95 px-6 py-4 backdrop-blur-md">
         <button type="button" onClick={onRescan} className="min-h-12 rounded-xl px-4 text-sm font-semibold text-slate-600 hover:bg-slate-100" data-testid="scan-rescan">
-          {t('scan.retry')}
+          {multi ? t('scan.skip') : t('scan.retry')}
         </button>
         <button
           type="button"
@@ -398,7 +644,7 @@ function ReviewForm({
           data-testid="scan-save"
           className="flex min-h-12 flex-1 items-center justify-center gap-2 rounded-xl bg-brand text-sm font-bold text-white shadow-sm transition-all hover:bg-brand-dark active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {submitting ? <><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />{t('forms.saving')}</> : t('scan.save')}
+          {submitting ? <><Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />{t('forms.saving')}</> : multi && remaining > 0 ? t('scan.save.next') : splitOn && plan && plan.groups.length > 1 ? t('scan.split.saveN', { n: plan.groups.length }) : t('scan.save')}
         </button>
       </div>
     </div>

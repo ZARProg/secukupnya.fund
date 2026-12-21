@@ -96,7 +96,9 @@ export function RecordPanel(props: RecordPanelProps) {
           accounts={props.accounts}
           transactions={props.transactions}
           sheetAvailable={props.sheetAvailable}
+          batchReady={props.batchReady}
           onSave={props.onSave}
+          onSaveMany={props.onSaveMany}
           onToast={props.onToast}
           onSubmitted={props.onSubmitted}
           onManageAccounts={props.onManageAccounts}

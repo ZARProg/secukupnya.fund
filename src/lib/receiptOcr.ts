@@ -185,10 +185,11 @@ export async function stopOcr(): Promise<void> {
 
 export interface OcrResult { text: string; confidence: number }
 
-export async function recognizeCanvas(canvas: HTMLCanvasElement, progress: (p: OcrProgress) => void): Promise<OcrResult> {
+export async function recognizeCanvas(canvas: HTMLCanvasElement, progress: (p: OcrProgress) => void, psm: '4' | '6' = '4'): Promise<OcrResult> {
   onProgress = progress;
   const worker = await getWorker();
   try {
+    await worker.setParameters({ tessedit_pageseg_mode: psm as never });
     const r = await worker.recognize(canvas);
     return { text: r.data.text ?? '', confidence: Number.isFinite(r.data.confidence) ? r.data.confidence : 0 };
   } catch (e) {
@@ -196,4 +197,148 @@ export async function recognizeCanvas(canvas: HTMLCanvasElement, progress: (p: O
   } finally {
     onProgress = null;
   }
+}
+
+
+// ---------- Perbaikan foto: luruskan, hilangkan bayangan ----------
+
+/** Perkirakan sudut miring (derajat, positif = searah jarum jam) lewat profil proyeksi baris: teks lurus → baris paling "tajam". */
+export function estimateSkew(gray: Uint8ClampedArray, w: number, h: number): number {
+  // Titik gelap relatif terhadap rata-rata lokal kasar (blok), disampel agar cepat.
+  const step = Math.max(1, Math.floor(Math.max(w, h) / 700));
+  const xs: number[] = [], ys: number[] = [];
+  const bw = 32;
+  for (let by = 0; by < h; by += bw) {
+    for (let bx = 0; bx < w; bx += bw) {
+      let sum = 0, n = 0;
+      for (let y = by; y < Math.min(h, by + bw); y += 4) for (let x = bx; x < Math.min(w, bx + bw); x += 4) { sum += gray[y * w + x]; n++; }
+      const mean = sum / Math.max(1, n);
+      for (let y = by; y < Math.min(h, by + bw); y += step) {
+        if (y < h * 0.03 || y > h * 0.97) continue; // tepi foto membentuk garis lurus palsu
+        for (let x = bx; x < Math.min(w, bx + bw); x += step) {
+          if (x < w * 0.03 || x > w * 0.97) continue;
+          if (gray[y * w + x] < mean * 0.72) { xs.push(x - w / 2); ys.push(y - h / 2); }
+        }
+      }
+    }
+  }
+  if (xs.length < 200) return 0;
+  const bins = Math.ceil(Math.hypot(w, h)) + 2;
+  const off = bins / 2;
+  const hist = new Float64Array(bins);
+  const score = (deg: number): number => {
+    const r = (deg * Math.PI) / 180, c = Math.cos(r), sn = Math.sin(r);
+    hist.fill(0);
+    for (let i = 0; i < xs.length; i++) hist[Math.round(ys[i] * c - xs[i] * sn + off)]++;
+    // Batasi tinggi tiap baris: satu garis panjang (tepi kertas, lipatan) tidak boleh mengalahkan banyak baris teks.
+    let nz = 0, tot = 0;
+    for (let i = 0; i < bins; i++) if (hist[i]) { nz++; tot += hist[i]; }
+    const cap = (tot / Math.max(1, nz)) * 3;
+    let sq = 0;
+    for (let i = 0; i < bins; i++) { const v = Math.min(hist[i], cap); sq += v * v; }
+    return sq;
+  };
+  let best = 0, bestS = -1;
+  for (let a = -10; a <= 10; a += 1) { const v = score(a); if (v > bestS) { bestS = v; best = a; } }
+  for (let a = best - 1; a <= best + 1; a += 0.25) { const v = score(a); if (v > bestS) { bestS = v; best = a; } }
+  return Math.abs(best) < 0.4 ? 0 : best;
+}
+
+/** Ambang adaptif (Bradley): piksel hitam bila lebih gelap dari rata-rata sekitarnya. Bayangan dan latar rata ikut jadi putih. */
+export function adaptiveThreshold(gray: Uint8ClampedArray, w: number, h: number, ratio = 0.86): Uint8ClampedArray {
+  const win = Math.max(15, Math.round(w / 12) | 1);
+  const half = win >> 1;
+  const integral = new Float64Array((w + 1) * (h + 1));
+  for (let y = 0; y < h; y++) {
+    let row = 0;
+    for (let x = 0; x < w; x++) {
+      row += gray[y * w + x];
+      integral[(y + 1) * (w + 1) + x + 1] = integral[y * (w + 1) + x + 1] + row;
+    }
+  }
+  const out = new Uint8ClampedArray(w * h);
+  for (let y = 0; y < h; y++) {
+    const y0 = Math.max(0, y - half), y1 = Math.min(h - 1, y + half);
+    for (let x = 0; x < w; x++) {
+      const x0 = Math.max(0, x - half), x1 = Math.min(w - 1, x + half);
+      const cnt = (x1 - x0 + 1) * (y1 - y0 + 1);
+      const sum = integral[(y1 + 1) * (w + 1) + x1 + 1] - integral[y0 * (w + 1) + x1 + 1] - integral[(y1 + 1) * (w + 1) + x0] + integral[y0 * (w + 1) + x0];
+      out[y * w + x] = gray[y * w + x] * cnt < sum * ratio ? 0 : 255;
+    }
+  }
+  return out;
+}
+
+function toCanvas(gray: Uint8ClampedArray, w: number, h: number): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new OcrError('decode');
+  const d = ctx.createImageData(w, h);
+  for (let i = 0, j = 0; j < gray.length; i += 4, j++) { d.data[i] = d.data[i + 1] = d.data[i + 2] = gray[j]; d.data[i + 3] = 255; }
+  ctx.putImageData(d, 0, 0);
+  return c;
+}
+
+function grayOf(canvas: HTMLCanvasElement): { gray: Uint8ClampedArray; w: number; h: number } {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) throw new OcrError('decode');
+  const px = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  const gray = new Uint8ClampedArray(canvas.width * canvas.height);
+  for (let i = 0, j = 0; i < px.length; i += 4, j++) gray[j] = (px[i] * 299 + px[i + 1] * 587 + px[i + 2] * 114) / 1000;
+  return { gray, w: canvas.width, h: canvas.height };
+}
+
+/** Putar kanvas (derajat) di atas latar putih; ukuran diperluas supaya tidak terpotong. */
+function rotateCanvas(src: HTMLCanvasElement, deg: number): HTMLCanvasElement {
+  const r = (deg * Math.PI) / 180;
+  const w = Math.ceil(Math.abs(src.width * Math.cos(r)) + Math.abs(src.height * Math.sin(r)));
+  const h = Math.ceil(Math.abs(src.width * Math.sin(r)) + Math.abs(src.height * Math.cos(r)));
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  if (!ctx) throw new OcrError('decode');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.translate(w / 2, h / 2);
+  ctx.rotate(-r);
+  ctx.drawImage(src, -src.width / 2, -src.height / 2);
+  return c;
+}
+
+export interface ScanResult extends OcrResult { preview: string; pass: string; skew: number }
+
+/**
+ * Baca foto struk dengan beberapa percobaan dan pilih yang terbaik:
+ * A) kontras diregangkan + diluruskan, mode blok seragam; B) ambang adaptif (tahan bayangan); C) mode kolom bawaan.
+ * Percobaan berhenti lebih awal bila hasilnya sudah meyakinkan, supaya struk bagus tetap cepat dibaca.
+ */
+export async function scanReceiptImage(
+  file: Blob,
+  progress: (p: OcrProgress) => void,
+  score: (text: string, confidence: number) => number,
+): Promise<ScanResult> {
+  progress({ stage: 'prepare', progress: 0 });
+  const { canvas, preview } = await prepareImage(file);
+  const g0 = grayOf(canvas);
+  const skew = estimateSkew(g0.gray, g0.w, g0.h);
+  const straight = skew ? rotateCanvas(canvas, skew) : canvas;
+  const g = skew ? grayOf(straight) : g0;
+  const binary = toCanvas(adaptiveThreshold(g.gray, g.w, g.h), g.w, g.h);
+
+  const plan: Array<{ name: string; cv: HTMLCanvasElement; psm: '4' | '6' }> = [
+    { name: 'A', cv: straight, psm: '6' },
+    { name: 'B', cv: binary, psm: '6' },
+    { name: 'C', cv: straight, psm: '4' },
+  ];
+  const GOOD = 7.2;
+  let best: { r: OcrResult; sc: number; pass: string } | null = null;
+  for (const step of plan) {
+    const r = await recognizeCanvas(step.cv, progress, step.psm);
+    const sc = score(r.text, r.confidence);
+    if (!best || sc > best.sc) best = { r, sc, pass: step.name };
+    if (best.sc >= GOOD) break;
+  }
+  const b = best as { r: OcrResult; sc: number; pass: string };
+  return { ...b.r, preview, pass: b.pass, skew };
 }
